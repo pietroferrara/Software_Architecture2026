@@ -2,8 +2,8 @@
 title: 1. Docker Compose
 category: 07. Docker Compose
 order: 1
-exclude: true
-excluded_in_search: true
+exclude: false
+excluded_in_search: false
 ---
 ![Compose logo]({{ site.baseurl }}/images/compose_logo.webp)
 <h2>Contents</h2>
@@ -11,12 +11,13 @@ excluded_in_search: true
 {:toc}
 <iframe width="100%" height="315" src="https://www.youtube.com/embed/px5BQ929p5s?si=z-yDjUwjZg1R-Fnj" title="YouTube video player" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen></iframe>
 ## What we have seen so far
-At this point, we know how to build a REST application and deploy it in a Docker container. However, we lack persistence: if we restart the application, all the inserted students will disappear.  
-As we said in the docker lessons, this is not good. We now want to provide a way to add a database to store all the application data.  
-To do this, we use <a target="_blank" rel="noopener noreferrer" href="https://docs.docker.com/compose/">Docker Compose</a> and <a target="_blank" rel="noopener noreferrer" href="https://hibernate.org/orm/documentation/6.3/">Hibernate</a>, a JPA (Java Persistence API) implementation.
+At this point, we know how to build a REST application and deploy it in a Docker container (we did it in the <a href="{{ site.baseurl }}/spring-2/spring-gradle-docker">Spring + Gradle + Docker</a> lesson). However, we lack persistence: if we restart the application, all the inserted students disappear (and, as we saw in the Camel lesson, they are also exported again).  
+As we said in the Docker lessons, this is not good. We now want to add a database to store all the application data.  
+To do this, we use <a target="_blank" rel="noopener noreferrer" href="https://docs.docker.com/compose/">Docker Compose</a> (in this lesson) and <a target="_blank" rel="noopener noreferrer" href="https://hibernate.org/orm/documentation/">Hibernate</a>, a JPA (Java Persistence API) implementation (in the next one).
 ## Docker Compose
-We want to run the database server on a separate machine. This is because we don't want our database server to impact the performance of our application server directly. If our application demands more power in the future, we can scale the two servers independently. What we are going to see is a preliminary example of a distributed system. We have only one machine (our computer): we can simulate a distributed system using Docker Compose. The idea is to run our database in a separate container and link our application to the server. Docker compose can help us coordinate our containers' communication and life cycle.  
-Docker compose is a tool for defining and running multi-container Docker applications. What we need to do is to create this YAML file inside our student application folder with the name compose.yaml:
+We want to run the database server on a separate machine. This is because we don't want our database server to impact the performance of our application server directly. If our application demands more power in the future, we can scale the two servers independently. What we are going to see is a preliminary example of a distributed system. We have only one machine (our computer): we can simulate a distributed system using Docker Compose. The idea is to run our database in a separate container and link our application to it. Docker Compose helps us coordinate the communication and the life cycle of our containers.  
+Docker Compose is a tool for defining and running multi-container Docker applications: instead of launching every container with a long `docker run` command, we describe all of them in a single YAML file, and we start (and stop) them together with one command. Compose is already included in Docker Desktop (and in the Docker Engine packages for Linux), and we use it with the `docker compose` command.  
+Our application is made of three services: the application itself, the database, and the FTP server that we used in the Camel lesson (no need to start it by hand anymore!). Let's create this file inside our StudentsApp folder (next to the Dockerfile), with the name compose.yaml:
 {% highlight yaml %}
 services:
   web:
@@ -26,86 +27,98 @@ services:
       - "8080:8080"
     depends_on:
       - students_db
+      - ftp
+    environment:
+      - CAMEL_FTP_URI=ftp://studentsapp@ftp:21/students/export?password=stUd3nts@pp&passiveMode=true
   students_db:
-    volumes:
-      - students-db:/var/lib/mysql
-    image: "mysql:5.7"
+    image: "mysql:8.4"
     restart: always
     ports:
       - "3306:3306"
     environment:
       - MYSQL_ROOT_PASSWORD=secret_password
+    volumes:
+      - students-db:/var/lib/mysql
+  ftp:
+    image: "delfer/alpine-ftp-server"
+    restart: always
+    ports:
+      - "21:21"
+      - "21000-21010:21000-21010"
+    environment:
+      - USERS=studentsapp|stUd3nts@pp
 volumes:
   students-db:
 {% endhighlight %}
-healthcheck:
-  test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
-  interval: 30s
-  timeout: 10s
-  retries: 3
-The semantics of this file is relatively straightforward: We are creating two containers: one for our app (web) and another for our database (students_db).
-The web container is exposed on port 8080 and depends on the database. This means that the app container must be started after the database to ensure that the database container is running.
-The database stores its data in a volume (named students-db). It is based on MySQL version 5.7, exposes port 3306, and has an environment variable (MYSQL_ROOT_PASSWORD): in this variable, we put the root password (necessary to create the container).
-With the command **docker compose up -d**, we start our multi-container application:
+The semantics of this file is relatively straightforward. Under `services`, we define three containers:
+- **web** is our application. `build: .` tells Compose to build the image from the Dockerfile in the current folder (the one we wrote in the Spring + Gradle + Docker lesson), instead of downloading it from Docker Hub. The container is exposed on port 8080, and `restart: always` restarts it if it stops (e.g., because of a crash). `depends_on` says that it depends on the database and the FTP server: Compose starts them before our application.
+- **students_db** is our database. It is based on the image of MySQL version 8.4 (the current long-term support version), it exposes port 3306 (the default port of MySQL), and it has an environment variable, `MYSQL_ROOT_PASSWORD`, which contains the password of the root user of the database (the image requires it to create the database). The data of the database are stored in a volume (`students-db`), so they survive when the container is removed or recreated, as we saw in the <a href="{{ site.baseurl }}/docker/volumes">Volumes</a> lesson. Named volumes must be declared in the top-level `volumes` section.
+- **ftp** is the same FTP server of the Camel lesson: the options are the ones we passed to `docker run`.
+
+### Networking
+Look at the `environment` section of the web service. In the Camel lesson, our application connected to the FTP server on `localhost`. But now, the application runs inside a container, and inside a container `localhost` is the container itself (where there is no FTP server)!  
+Compose solves this problem for us: it creates a network for our application, and connects all the containers to it. Inside this network, every container can reach the other ones by using the **name of the service** as the host name. So, our application can reach the FTP server at `ftp:21`, and the database at `students_db:3306`.  
+To tell our application to use `ftp` instead of `localhost`, we don't need to change the code (or application.properties): Spring Boot lets us override any property with an environment variable, whose name is the name of the property, in uppercase, with the dots replaced by underscores. So, `CAMEL_FTP_URI` overrides `camel.ftp.uri`. In this way, the same application connects to `localhost` when we launch it from our IDE, and to `ftp` when it runs inside Compose.  
+Note that the ports mapped with `ports` are needed only to reach the containers **from our machine** (e.g., from the browser, or from a database client): containers in the same network can always talk to each other.
+
+## Running the application
+Remember that our Dockerfile copies the `.jar` file of our application, so first we need to build it:
+{% highlight bash %}
+./gradlew build
+{% endhighlight %}
+Then, with the command **docker compose up -d**, we start our multi-container application (`-d` runs it in the background, as in `docker run`):
 {% highlight bash %}
 ~/IdeaProjects/StudentsApp docker compose up -d
-[+] Running 12/12
- ✔ mysql 11 layers [⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿]      0B/0B      Pulled                                                                                                                                                                                        20.9s 
- ✔ 9ad776bc3934 Pull complete                                                                                                                                                                                                                 6.7s 
- ✔ 9e4eda42c982 Pull complete                                                                                                                                                                                                                 6.8s 
- ✔ df6d882cf587 Pull complete                                                                                                                                                                                                                 6.8s 
- ✔ 6c804e92b324 Pull complete                                                                                                                                                                                                                 7.1s 
- ✔ fd54ada0c48d Pull complete                                                                                                                                                                                                                 7.1s 
- ✔ 4ed8fb20ac8d Pull complete                                                                                                                                                                                                                 7.1s 
- ✔ eec2b1bc5454 Pull complete                                                                                                                                                                                                                 7.9s 
- ✔ 41c3423057b7 Pull complete                                                                                                                                                                                                                 7.9s 
- ✔ 122b2c7b16c0 Pull complete                                                                                                                                                                                                                18.5s 
- ✔ 0d30e03d70e3 Pull complete                                                                                                                                                                                                                18.5s 
- ✔ 71c43898e898 Pull complete                                                                                                                                                                                                                18.5s 
-[+] Building 8.6s (7/7) FINISHED                                                                                                                                                                                                docker:desktop-linux
- => [web internal] load build definition from Dockerfile                                                                                                                                                                                        0.0s
- => => transferring dockerfile: 176B                                                                                                                                                                                                            0.0s
- => [web internal] load .dockerignore                                                                                                                                                                                                           0.0s
- => => transferring context: 2B                                                                                                                                                                                                                 0.0s
- => [web internal] load metadata for docker.io/library/eclipse-temurin:17-jdk-alpine                                                                                                                                                            1.8s
- => [web internal] load build context                                                                                                                                                                                                           0.3s
- => => transferring context: 21.80MB                                                                                                                                                                                                            0.2s
- => [web 1/2] FROM docker.io/library/eclipse-temurin:17-jdk-alpine@sha256:fe702d6a9b2d0855f29154512358cd5c0c866b8b16544589e254a97743304d1a                                                                                                      5.9s
- => => resolve docker.io/library/eclipse-temurin:17-jdk-alpine@sha256:fe702d6a9b2d0855f29154512358cd5c0c866b8b16544589e254a97743304d1a                                                                                                          0.0s
- => => sha256:01f50a010d8985b7bf95cb1d49fde7a7ef4dce27efeca3d1d097162a0321ac87 1.37kB / 1.37kB                                                                                                                                                  0.0s
- => => sha256:5099a1e5b5ad87ae8e82901e378faaad18d1c117dce19c80a18e1bd8c54f8bab 4.64kB / 4.64kB                                                                                                                                                  0.0s
- => => sha256:96526aa774ef0126ad0fe9e9a95764c5fc37f409ab9e97021e7b4775d82bf6fa 3.40MB / 3.40MB                                                                                                                                                  0.2s
- => => sha256:34e4092d737c5d0c601ddadd8d075b756e55cc717065ae83683571965c2117a9 9.28MB / 9.28MB                                                                                                                                                  0.4s
- => => sha256:915fe362f7834d55d0629bc87900106e436777183710296be59a773b2b923c43 144.10MB / 144.10MB                                                                                                                                              2.5s
- => => sha256:fe702d6a9b2d0855f29154512358cd5c0c866b8b16544589e254a97743304d1a 320B / 320B                                                                                                                                                      0.0s
- => => extracting sha256:96526aa774ef0126ad0fe9e9a95764c5fc37f409ab9e97021e7b4775d82bf6fa                                                                                                                                                       0.2s
- => => sha256:10b027806bac1630d9efcca8bfb815e52ac2229cf46533b8a8635f26c9953328 175B / 175B                                                                                                                                                      0.5s
- => => sha256:ece0488f1c6ac8f5bb7dcdc54b476499c3cc3d295b17785db90dc555692fe24e 733B / 733B                                                                                                                                                      0.9s
- => => extracting sha256:34e4092d737c5d0c601ddadd8d075b756e55cc717065ae83683571965c2117a9                                                                                                                                                       1.2s
- => => extracting sha256:915fe362f7834d55d0629bc87900106e436777183710296be59a773b2b923c43                                                                                                                                                       2.8s
- => => extracting sha256:10b027806bac1630d9efcca8bfb815e52ac2229cf46533b8a8635f26c9953328                                                                                                                                                       0.0s
- => => extracting sha256:ece0488f1c6ac8f5bb7dcdc54b476499c3cc3d295b17785db90dc555692fe24e                                                                                                                                                       0.0s
- => [web 2/2] COPY build/libs/*.jar app.jar                                                                                                                                                                                                     0.7s
- => [web] exporting to image                                                                                                                                                                                                                    0.1s
- => => exporting layers                                                                                                                                                                                                                         0.1s
- => => writing image sha256:13a19ddd42d43232cee221573fe6794dce55184c6a4f6936766ac42118d82b18                                                                                                                                                    0.0s
- => => naming to docker.io/library/studentsapp-web                                                                                                                                                                                              0.0s
 [+] Running 3/3
- ✔ Container studentsapp-mysql-1  Started                                                                                                                                                                                                       0.5s 
- ✔ Network studentsapp_default    Created                                                                                                                                                                                                       0.1s 
- ✔ Container studentsapp-web-1    Started                                                                                                                                                                                                       0.5s 
-~/IdeaProjects/StudentsApp 
+ ✔ students_db Pulled
+ ✔ ftp Pulled
+[+] Building 2.1s (7/7) FINISHED
+ => [web internal] load build definition from Dockerfile
+ => [web 1/2] FROM docker.io/library/eclipse-temurin:17-jre
+ => [web 2/2] COPY build/libs/*.jar app.jar
+ => [web] exporting to image
+[+] Running 6/6
+ ✔ Network studentsapp_default          Created
+ ✔ Volume "studentsapp_students-db"     Created
+ ✔ Container studentsapp-ftp-1          Started
+ ✔ Container studentsapp-students_db-1  Started
+ ✔ Container studentsapp-web-1          Started
 {% endhighlight %}
-Let's check if everything is fine:
-![HTTP intro]({{ site.baseurl }}/images/dcjpa_compose_1.png)
-To see our database in action, we can use a client like <a target="_blank" rel="noopener noreferrer" href="https://dbeaver.io/">dbeaver</a> and try to test the connection to the server and the creation of a database: first thing to do is to create a new connection and download the mysql extension:
-![HTTP intro]({{ site.baseurl }}/images/dcjpa_compose_2.png)
-Then, we can create a new connection:
-![HTTP intro]({{ site.baseurl }}/images/dcjpa_compose_3.png)
-And test (for example, adding a database and a table):
-![HTTP intro]({{ site.baseurl }}/images/dcjpa_compose_4.png)
-![HTTP intro]({{ site.baseurl }}/images/dcjpa_compose_5.png)
-Everything works! In the next section, we will see how to use Hibernate to connect our web application to the database.
-<div>
-Next: <a href="{{ site.baseurl }}/docker-compose/health-checks">Health Checks</a> 
+Compose downloads the images of MySQL and of the FTP server, builds the image of our application, and creates the network, the volume, and the containers. Note the names: Compose prefixes everything with the name of the project, i.e., the name of the folder (studentsapp). Let's check if everything is fine: (some columns are omitted)
+{% highlight bash %}
+~/IdeaProjects/StudentsApp docker compose ps
+NAME                        SERVICE       STATUS
+studentsapp-ftp-1           ftp           Up About a minute
+studentsapp-students_db-1   students_db   Up About a minute
+studentsapp-web-1           web           Up About a minute
+{% endhighlight %}
+You can also see the containers, grouped under the studentsapp project, in the Containers tab of Docker Desktop. Now, add some students with a POST to <a target="_blank" rel="noopener noreferrer" href="http://localhost:8080/students">localhost:8080/students</a>, as usual, and look at the logs of our application:
+{% highlight bash %}
+~/IdeaProjects/StudentsApp docker compose logs -f web
+...
+web-1  | ... route1  : Exporting student 32412
+web-1  | ... route1  : Exporting student 859156
+web-1  | ... route1  : No students to export...
+{% endhighlight %}
+The students are exported to the FTP server, which our application reaches through the Compose network. Some other useful commands:
+- `docker compose logs <service>`: shows the logs of a service (`-f` keeps following them). Without the service name, it shows the logs of all the services.
+- `docker compose stop` and `docker compose start`: stop and restart the containers, without removing them.
+- `docker compose down`: stops and **removes** the containers and the network. Volumes are not removed, so the data of the database are safe (add `-v` to remove the volumes too).
+- `docker compose up -d --build`: rebuilds the image of our application before starting it. Remember to use it (after `./gradlew build`) each time you change the code, otherwise Compose keeps using the old image.
+
+## Testing the database
+Our application does not use the database yet (we will do it in the next lesson). To see our database in action, we can use a client like <a target="_blank" rel="noopener noreferrer" href="https://dbeaver.io/">DBeaver</a> and try to connect to the server (on localhost, port 3306, thanks to the `ports` mapping) and create a database. The first thing to do is to create a new connection and download the MySQL driver:
+![DBeaver new connection]({{ site.baseurl }}/images/dcjpa_compose_2.png)
+Then, we can configure the connection (user root, and the password that we set in `MYSQL_ROOT_PASSWORD`):
+![DBeaver connection settings]({{ site.baseurl }}/images/dcjpa_compose_3.png)
+If DBeaver shows the error "Public Key Retrieval is not allowed", go to the Driver properties tab and set `allowPublicKeyRetrieval` to `true` (MySQL 8 uses a more secure authentication method by default, which requires this option when the connection is not encrypted).  
+Now we can test the database (for example, adding a database and a table):
+![DBeaver create table]({{ site.baseurl }}/images/dcjpa_compose_4.png)
+![DBeaver table]({{ site.baseurl }}/images/dcjpa_compose_5.png)
+Everything works! Try to run `docker compose down` and then `docker compose up -d`: the containers are new, but the database and the table are still there, because they are stored in the volume.  
+In the next section, we will see how to make sure that our application starts only when the database is ready, and in the next lesson, how to use Hibernate to connect our web application to the database.
+<div class="lesson-nav">
+    <div>
+    Next: <a href="{{ site.baseurl }}/docker-compose/health-checks">Docker Compose - Health Checks</a>
+    </div>
 </div>
