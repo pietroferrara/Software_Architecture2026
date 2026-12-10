@@ -33,7 +33,13 @@ Consider the example depicted in the image: all the messages published in the *i
 - **Fanout**: A fanout exchange routes messages to all of the queues that are bound to it (the routing key is ignored). This type of exchange is ideal for broadcasting messages.
 ![RabbitMQ intro3]({{ site.baseurl }}/images/rabbitmq_intro_3.png)
 - **Topic**: A topic exchange routes messages to one or many queues based on matching between a message routing key and the pattern that was used to bind a queue to an exchange. Messages sent to a topic exchange must have the routing key defined as a list of words, delimited by dots. Binding keys follow the same mechanism, but in addition, can contain stars (\*, which substitute exactly one word) or hashes (#, which substitute zero or more words). To better understand the topic exchange, consider this example: we have a routing key consisting of three words, "**speed.colour.species**". Messages describe animals, and the words of the message routing key define some characteristics of the animal: the speed (quick, lazy), the colour (orange, pink, ...), and the species (rabbit, elephant, fox, ...). We have two Queues, Q1 and Q2. Q1 is bound to the exchange with binding key **\*.orange.\***, and Q2 with **\*.\*.rabbit** and **lazy.#**. 
-These bindings mean that queue Q1 receives all the orange animals (so, for example, messages with routing key **quick.orange.rabbit**, or **lazy.orange.fox**, or **rapid.orange.dog**) and queue Q2 receives all the messages regarding rabbits and all the lazy animals (e.g., **lazy.white.dog**, **fast.pink.rabbit**, **lazy.orange.rabbit** (this last message is delivered to both queues)). If a message's routing key does not match any binding, the message is discarded (i.e., it is not delivered to any queue).  
+These bindings mean that queue Q1 receives all the orange animals, and queue Q2 receives all the rabbits and all the lazy animals. For example:
+- **quick.orange.fox** goes only to Q1;
+- **lazy.brown.fox** and **quick.pink.rabbit** go only to Q2;
+- **quick.orange.rabbit** and **lazy.orange.elephant** go to both queues. Note that **lazy.orange.rabbit** matches both bindings of Q2, but Q2 receives it only once;
+- **quick.brown.fox** does not match any binding, so it is discarded (i.e., it is not delivered to any queue).
+
+
 
 ![RabbitMQ intro4]({{ site.baseurl }}/images/rabbitmq_intro_4.png){: width="100%" }
 - **Headers**: A headers exchange routes messages based on the values of some headers of the message, instead of the routing key (which is ignored).
@@ -48,7 +54,7 @@ More details <a target="_blank" rel="noopener noreferrer" href="https://www.rabb
 ## Queues
 In RabbitMQ, a queue is an ordered collection of messages. Messages are enqueued and dequeued in a FIFO (First In, First Out) manner. However, the ordering of messages can be affected by message priorities or requeueing. Queues, like exchanges, have attributes:
 - **Name**
-- **Durability**: says whether the queue survives a restart of the broker. Note that, to survive a restart, the messages must also be published as *persistent*.
+- **Durability**: says whether the queue survives a restart of the broker. Note that, to survive a restart, the messages must also be published as *persistent*. Non-durable (*transient*) queues are deprecated: since RabbitMQ 4.0, they are refused by default, unless they are also exclusive: in this course, we always use durable queues.
 - **Exclusive**: the queue can be used by only one connection, and it is removed when that connection closes.
 - **Auto delete**: a queue that has had at least one consumer is deleted when the last consumer unsubscribes.
 - **Arguments**: like for exchanges.
