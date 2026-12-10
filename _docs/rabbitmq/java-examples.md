@@ -2,20 +2,22 @@
 title: 3. Java examples
 category: 09. RabbitMQ
 order: 3
-exclude: true
-excluded_in_search: true
+exclude: false
+excluded_in_search: false
 ---
 <h2>Contents</h2>
 * toc
 {:toc}
-Here, we will see two examples of integrating RabbitMQ: a plain Java integration and a Spring integration inside our Student's App.
+Here, we will see two examples of integrating RabbitMQ: a plain Java integration, and a Spring integration inside our Students App.
 
 ## Java Example
-Start the previous rabbitMQ container that we created in the previous section. 
-Then, create a new Java project and add the <a target="_blank" rel="noopener noreferrer" href="https://www.rabbitmq.com/java-client.html">rabbitMQ client library</a> gradle dependency:
+Start the RabbitMQ container of the previous section (if it is not running). Then, create a new Java project (with Gradle, as we did in the Gradle lesson) and add the dependency of the <a target="_blank" rel="noopener noreferrer" href="https://www.rabbitmq.com/client-libraries/java-client">RabbitMQ Java client</a>:
 {% highlight kotlin %}
-implementation("com.rabbitmq:amqp-client:5.20.0")
+dependencies {
+    implementation("com.rabbitmq:amqp-client:5.38.0")
+}
 {% endhighlight %}
+### Publisher
 Now create a Publisher class:
 {% highlight java %}
 package org.example;
@@ -25,158 +27,110 @@ import com.rabbitmq.client.Channel;
 import com.rabbitmq.client.Connection;
 import com.rabbitmq.client.ConnectionFactory;
 
-import java.io.IOException;
 import java.util.Date;
 import java.util.Random;
-import java.util.concurrent.TimeoutException;
 
 public class Publisher {
-
-    public static void main(String[] args) throws IOException, TimeoutException {
+    public static void main(String[] args) throws Exception {
         Random rng = new Random();
         ConnectionFactory factory = new ConnectionFactory();
         factory.setHost("localhost");
-        try {
-            Connection connection = factory.newConnection();
-            Channel channel = connection.createChannel();
-            channel.exchangeDeclare("TEST_JAVA_EXCHANGE", BuiltinExchangeType.DIRECT);
-            channel.queueDeclare("QUEUE_YELLOW", true, false, false, null);
-            channel.queueDeclare("QUEUE_BLUE", true, false, false, null);
-            channel.queueBind("QUEUE_YELLOW", "TEST_JAVA_EXCHANGE", "yellow");
-            channel.queueBind("QUEUE_BLUE", "TEST_JAVA_EXCHANGE", "blue");
-            while(true) {
-                int n = rng.nextInt(1, 4);
-                String message = new Date().toString();
-                String routingKey = "";
-                if (n == 1) {
-                    routingKey = "yellow";
-                    message  = "yellow " + message;
-                } else {
-                    routingKey = "blue";
-                    message = "blue " + message;
-                }
-                channel.basicPublish("TEST_JAVA_EXCHANGE", routingKey, null, message.getBytes());
-                System.out.println("Sent '" + message + "'");
-                Thread.sleep(5000);
-            }
-
-            }catch (Exception e) {
-                System.out.println(e);
+        Connection connection = factory.newConnection();
+        Channel channel = connection.createChannel();
+        channel.exchangeDeclare("TEST_JAVA_EXCHANGE", BuiltinExchangeType.DIRECT, true);
+        channel.queueDeclare("QUEUE_YELLOW", true, false, false, null);
+        channel.queueDeclare("QUEUE_BLUE", true, false, false, null);
+        channel.queueBind("QUEUE_YELLOW", "TEST_JAVA_EXCHANGE", "yellow");
+        channel.queueBind("QUEUE_BLUE", "TEST_JAVA_EXCHANGE", "blue");
+        while (true) {
+            String routingKey = rng.nextBoolean() ? "yellow" : "blue";
+            String message = routingKey + " " + new Date();
+            channel.basicPublish("TEST_JAVA_EXCHANGE", routingKey, null, message.getBytes());
+            System.out.println("Sent '" + message + "'");
+            Thread.sleep(5000);
         }
     }
 }
 {% endhighlight %}
-In this main function, we:
-1. Create a connection to our RabbitMQ instance. 
-2. Declare exchange, queues, and binding (declaring is an idempotent action: if the exchange (or queue, or binding) already exists in RabbitMQ, this function does nothing. Declaring before usage ensures that the entity exists).
-3. Publish a message to the exchange every 5 seconds endlessly. The routing key is generated randomly.
-Launch the program.
-![RabbitMQ examples1]({{ site.baseurl }}/images/rabbitmq_examples_1.png)
-Now, open your RabbitMQ WEB-UI and have a look at the queues:
+In this main method, we:
+1. Create a connection to our RabbitMQ instance (on localhost, default port 5672, user guest), and a *channel*: a lightweight "virtual connection" inside the connection, through which we send our commands.
+2. Declare the exchange (direct and durable), the queues (the parameters of `queueDeclare` are: name, durable, exclusive, auto delete, and arguments), and the bindings. Declaring is an idempotent action: if the exchange (or queue, or binding) already exists in RabbitMQ with the same attributes, nothing happens. Declaring before using them ensures that they exist.
+3. Publish a message to the exchange every 5 seconds, endlessly. The routing key (yellow or blue) is chosen randomly.
+
+Launch the program (e.g., from IntelliJ, with the green arrow next to the main method):
+{% highlight bash %}
+Sent 'blue Thu Dec 10 09:39:00 CET 2026'
+Sent 'yellow Thu Dec 10 09:39:05 CET 2026'
+Sent 'blue Thu Dec 10 09:39:10 CET 2026'
+...
+{% endhighlight %}
+(You can ignore the warnings of SLF4J, the logging library used by the client.) Now, open the RabbitMQ web UI and have a look at the queues:
 ![RabbitMQ examples2]({{ site.baseurl }}/images/rabbitmq_examples_2.png)
 ![RabbitMQ examples3]({{ site.baseurl }}/images/rabbitmq_examples_3.png)
 
-We write now a new Java Class for a Consumer:
+### Consumers
+We now write a new Java class for a Consumer:
 {% highlight java %}
 package org.example;
 
 import com.rabbitmq.client.*;
-
-import java.io.IOException;
 
 public class ConsumerYellow {
-
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         ConnectionFactory factory = new ConnectionFactory();
         factory.setHost("localhost");
-        try {
-            Connection connection = factory.newConnection();
-            Channel channel = connection.createChannel();
-            channel.exchangeDeclare("TEST_JAVA_EXCHANGE", BuiltinExchangeType.DIRECT);
-            channel.queueDeclare("QUEUE_YELLOW", true, false, false, null);
-            channel.queueBind("QUEUE_YELLOW", "TEST_JAVA_EXCHANGE", "yellow");
-            channel.basicQos(1);
-            channel.basicConsume("QUEUE_YELLOW", true, new DefaultConsumer(channel) {
-                @Override
-                public void handleDelivery(String consumerTag, Envelope envelope, AMQP.BasicProperties properties, byte[] body) throws IOException
-                {
-                    String routingKey = envelope.getRoutingKey();
-                    // simulate processing time
-                    try {
-                        Thread.sleep(1500);
-                    } catch (InterruptedException e) {
-                        throw new RuntimeException(e);
-                    }
-                    System.out.println("[" + routingKey + "] Received: " + new String(body));
-                }
-            });
-        }catch (Exception e) {
-            System.out.println(e);
-        }
+        Connection connection = factory.newConnection();
+        Channel channel = connection.createChannel();
+        channel.exchangeDeclare("TEST_JAVA_EXCHANGE", BuiltinExchangeType.DIRECT, true);
+        channel.queueDeclare("QUEUE_YELLOW", true, false, false, null);
+        channel.queueBind("QUEUE_YELLOW", "TEST_JAVA_EXCHANGE", "yellow");
+        channel.basicQos(1);
+        DeliverCallback deliverCallback = (consumerTag, delivery) -> {
+            String message = new String(delivery.getBody());
+            // simulate processing time
+            try {
+                Thread.sleep(1500);
+            } catch (InterruptedException e) {
+                throw new RuntimeException(e);
+            }
+            System.out.println("[" + delivery.getEnvelope().getRoutingKey() + "] Received: " + message);
+            channel.basicAck(delivery.getEnvelope().getDeliveryTag(), false);
+        };
+        channel.basicConsume("QUEUE_YELLOW", false, deliverCallback, consumerTag -> {});
     }
 }
 {% endhighlight %}
-The code should be self-explanatory: in the code, we create a consumer application that will fetch and process messages on the yellow queue.
-We create also a Consumer for the Blue queue and we run all the mains (Producer, ConsumerYellow, and ConsumerBlue - we have three different processes that interact with the RabbitMQ instance). This is the code for the BlueConsumer:
-{% highlight java %}
-package org.example;
-
-import com.rabbitmq.client.*;
-
-import java.io.IOException;
-
-public class ConsumerBlue {
-
-    public static void main(String[] args) {
-        ConnectionFactory factory = new ConnectionFactory();
-        factory.setHost("localhost");
-        try {
-            Connection connection = factory.newConnection();
-            Channel channel = connection.createChannel();
-            channel.exchangeDeclare("TEST_JAVA_EXCHANGE", BuiltinExchangeType.DIRECT);
-            channel.queueDeclare("QUEUE_BLUE", true, false, false, null);
-            channel.queueBind("QUEUE_BLUE", "TEST_JAVA_EXCHANGE", "blue");
-            channel.basicQos(1);
-            channel.basicConsume("QUEUE_BLUE", true, new DefaultConsumer(channel) {
-                @Override
-                public void handleDelivery(String consumerTag, Envelope envelope, AMQP.BasicProperties properties, byte[] body) throws IOException
-                {
-                    String routingKey = envelope.getRoutingKey();
-                    // simulate processing time
-                    try {
-                        Thread.sleep(1000);
-                    } catch (InterruptedException e) {
-                        throw new RuntimeException(e);
-                    }
-                    System.out.println("[" + routingKey + "] Received: " + new String(body));
-                }
-            });
-        }catch (Exception e) {
-            System.out.println(e);
-        }
-    }
-}
+The consumer declares the same exchange, queue, and binding (in this way, it works even if it starts before the publisher), and then it starts consuming the messages of the yellow queue with `basicConsume`: RabbitMQ *pushes* the messages to our consumer, and the client library calls our `deliverCallback` for each of them (in a separate thread: this is why the main method ends, but the program keeps running). The last parameter is a callback called if the consumer is cancelled (we do nothing).  
+Then, create a ConsumerBlue class for the blue queue: it is the same code, just replace QUEUE_YELLOW with QUEUE_BLUE, yellow with blue, and use a different processing time (e.g., 1000 milliseconds). Run all three programs (Publisher, ConsumerYellow, and ConsumerBlue): we have three different processes that interact with the RabbitMQ instance.
+{% highlight bash %}
+[yellow] Received: yellow Thu Dec 10 09:39:05 CET 2026
+[yellow] Received: yellow Thu Dec 10 09:39:20 CET 2026
+...
 {% endhighlight %}
-![RabbitMQ examples4]({{ site.baseurl }}/images/rabbitmq_examples_4.png)
-![RabbitMQ examples5]({{ site.baseurl }}/images/rabbitmq_examples_5.png)
-Probably you notice that when you launch the Consumer, *ALL* the messages in the queue will be fetched. This behaviour is generated by the so-called <a target="_blank" rel="noopener noreferrer" href="https://www.rabbitmq.com/consumer-prefetch.html">Consumer pre-fetch mechanism</a> (see also <a target="_blank" rel="noopener noreferrer" href="https://www.rabbitmq.com/confirms.html#channel-qos-prefetch">this</a>). You can change this by setting limits on how many messages a consumer can fetch at once: before calling channel.basicConsumer, just add:
-{% highlight java %}
-channel.basicQos(5); // Max. five messages at once
-{% endhighlight %}
+Try also to start two instances of ConsumerYellow: RabbitMQ distributes the messages of the queue among them (*round-robin*), so each message is processed by only one consumer. This is how we can scale the processing of messages: if a queue grows too much, we add more consumers.
+
+### Acknowledgments and prefetch
+Look at the second parameter of `basicConsume`: it is `autoAck`, and we set it to `false`. This means that our consumer must acknowledge every message explicitly, with `basicAck`, after processing it. Until then, the message is *unacknowledged*: if our consumer crashes before the ack, RabbitMQ puts the message back in the queue and delivers it again, so it is not lost. With `autoAck` set to `true`, instead, RabbitMQ considers a message acknowledged as soon as it is sent to the consumer: it is simpler, but if the consumer crashes, all the messages that it received and did not process yet are lost.  
+Now look at `basicQos(1)`: it sets the <a target="_blank" rel="noopener noreferrer" href="https://www.rabbitmq.com/docs/consumer-prefetch">prefetch</a>, i.e., the maximum number of unacknowledged messages that RabbitMQ sends to this consumer. With 1, the consumer receives the next message only after it acknowledges the previous one, while all the other messages wait in the queue (where another consumer can take them). Note that the prefetch has no effect with `autoAck` set to `true`: in that case, RabbitMQ sends *all* the messages of the queue to the consumer as fast as it can.  
+Let's see it in action: stop the consumers, let the publisher run for a while, and then start ConsumerYellow. In the web UI, the yellow queue has 1 Unacked message (the one in processing), and the others are Ready. Now stop ConsumerYellow while it is processing a message: the Unacked message goes back to the Ready ones. Try the same with `autoAck` set to `true`: the queue empties immediately, and the messages are lost when you stop the consumer.  
+You can increase the prefetch (e.g., `channel.basicQos(5)`) to let a consumer process more messages at once, or to reduce the waiting time between messages.
+
 ## Spring Example
-Now turn back on our Students App. Let's say that we want to integrate a service on your application and you want to use RabbitMQ. We need to send newly created Students to a service that does something (for example logs the students or whatewer you want).
-Spring provides a RabbitMQ Component integration:
-### gradle dependencies
-Add **spring-boot-starter** to the dependencies of our Students App:
+Now let's turn back to our Students App. Let's say that we want to notify other services every time a new student is created (for example, a service that sends a welcome email, or that logs the students): our application publishes a message with the new student to RabbitMQ, and the other services can consume it when they want, without our application knowing them. Spring provides an integration with RabbitMQ, <a target="_blank" rel="noopener noreferrer" href="https://spring.io/projects/spring-amqp">Spring AMQP</a>.
+### Gradle dependencies
+Add the AMQP starter (and its test starter) to the dependencies of our Students App:
 {% highlight kotlin %}
 implementation("org.springframework.boot:spring-boot-starter-amqp")
+testImplementation("org.springframework.boot:spring-boot-starter-amqp-test")
 {% endhighlight %}
 ### application.properties
 {% highlight bash %}
 spring.rabbitmq.host=localhost
 spring.rabbitmq.port=5672
 {% endhighlight %}
+These are the default values (and the default user is guest), so they are optional: we write them to make clear where our application connects.
 ### compose.yaml
+We add RabbitMQ to our compose.yaml (stop the RabbitMQ container of the previous section first, otherwise the ports are already in use). As we did for the database, we add a health check, and we override the host of RabbitMQ with an environment variable:
 {% highlight yaml %}
 services:
   web:
@@ -185,41 +139,55 @@ services:
     ports:
       - "8080:8080"
     depends_on:
-      - students_db
-      - studentsftp
-      - students_rabbitmq
+      students_db:
+        condition: service_healthy
+      ftp:
+        condition: service_started
+      students_rabbitmq:
+        condition: service_healthy
     environment:
       - SPRING_DATASOURCE_URL=jdbc:mysql://students_db:3306/studentsapp?createDatabaseIfNotExist=true
-      - CAMEL_FTP_URI=ftp://studentsapp@studentsftp:21/students/export?password=stUd3nts@pp&passiveMode=true
+      - CAMEL_FTP_URI=ftp://studentsapp@ftp:21/students/export?password=stUd3nts@pp&passiveMode=true
       - SPRING_RABBITMQ_HOST=students_rabbitmq
   students_db:
-    volumes:
-      - students-db:/var/lib/mysql
-    image: "mysql:5.7"
+    image: "mysql:8.4"
     restart: always
     ports:
       - "3306:3306"
     environment:
       - MYSQL_ROOT_PASSWORD=secret_password
-  studentsftp:
     volumes:
-      - students-ftp:/ftp/studentsapp
+      - students-db:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+  ftp:
     image: "delfer/alpine-ftp-server"
+    restart: always
     ports:
       - "21:21"
       - "21000-21010:21000-21010"
     environment:
       - USERS=studentsapp|stUd3nts@pp
   students_rabbitmq:
-    image: "rabbitmq:3.12.7-management"
+    image: "rabbitmq:4.4-management"
+    restart: always
     ports:
       - "5672:5672"
-      - "15672:15672" # WEB UI
+      - "15672:15672" # web UI
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
 volumes:
   students-db:
-  students-ftp:
 {% endhighlight %}
-### Code
+### Configuration
 Create a Java package named **amqp** and write this Java class:
 {% highlight java %}
 package com.example.studentsapp.amqp;
@@ -228,15 +196,17 @@ import org.springframework.amqp.core.Binding;
 import org.springframework.amqp.core.BindingBuilder;
 import org.springframework.amqp.core.Queue;
 import org.springframework.amqp.core.TopicExchange;
+import org.springframework.amqp.support.converter.JacksonJsonMessageConverter;
+import org.springframework.amqp.support.converter.MessageConverter;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 @Configuration
 public class AMQPConf {
 
-    public static String POST_STUDENTS_ROUTING_KEY = "post-students";
-    public static String POST_STUDENTS_QUEUE = "post-students";
-    public static String STUDENTS_TOPIC_EXCHANGE = "students-exchange";
+    public static final String STUDENTS_TOPIC_EXCHANGE = "students-exchange";
+    public static final String POST_STUDENTS_ROUTING_KEY = "post-students";
+    public static final String POST_STUDENTS_QUEUE = "post-students";
 
     @Bean
     public Queue postStudentsQueue() {
@@ -244,72 +214,99 @@ public class AMQPConf {
     }
 
     @Bean
-    TopicExchange studentsExchange() {
+    public TopicExchange studentsExchange() {
         return new TopicExchange(STUDENTS_TOPIC_EXCHANGE);
     }
 
     @Bean
-    Binding bindingPostStudentsExchange(Queue postStudentsQueue, TopicExchange studentsExchange) {
+    public Binding bindingPostStudents(Queue postStudentsQueue, TopicExchange studentsExchange) {
         return BindingBuilder.bind(postStudentsQueue).to(studentsExchange).with(POST_STUDENTS_ROUTING_KEY);
+    }
+
+    @Bean
+    public MessageConverter jsonMessageConverter() {
+        return new JacksonJsonMessageConverter();
     }
 }
 {% endhighlight %}
-This class will be loaded automatically by Spring during the application bootstrap and defines the exchange, the queue, and the binding that our application will use.
-Then, on our student service, let's publish the Student on the RabbitMQ instance: note the Autowired <a target="_blank" rel="noopener noreferrer" href="https://docs.spring.io/spring-amqp/api/org/springframework/amqp/rabbit/core/RabbitTemplate.html">RabbitTemplate</a>, automatically created (using our AMQPConf Configuration) and inject by Spring.
+`@Configuration` tells Spring that this class defines some beans, with the methods annotated with `@Bean`: Spring calls them during the bootstrap of the application, and keeps the returned objects. Here we define:
+- the queue (`post-students`, durable by default), the topic exchange (`students-exchange`), and the binding between them, with routing key `post-students`. Spring declares them on RabbitMQ automatically, as soon as our application connects to it.
+- a `MessageConverter` that converts our Java objects into JSON (using Jackson, the same library that Spring uses for our REST API), so we can send a `Student` directly.
 
+### Service
+Then, in our `StudentService`, we publish the new student on RabbitMQ. We need a <a target="_blank" rel="noopener noreferrer" href="https://docs.spring.io/spring-amqp/reference/amqp/template.html">RabbitTemplate</a>, which Spring creates for us (using our message converter):
 {% highlight java %}
 package com.example.studentsapp.services;
 
 import com.example.studentsapp.amqp.AMQPConf;
-import com.example.studentsapp.models.AppStudent;
 import com.example.studentsapp.models.Student;
 import com.example.studentsapp.repositories.StudentRepository;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
-import java.util.ArrayList;
-import java.util.Collection;
 import java.util.List;
 
 @Service
-public class AppStudentService {
+public class StudentService {
     @Autowired
     StudentRepository studentRepository;
 
     @Autowired
-    private RabbitTemplate rabbitTemplate;
+    RabbitTemplate rabbitTemplate;
 
-
-    public List<AppStudent> findAll() throws Exception {
-        List<AppStudent> appStudents = new ArrayList<>();
-        List<Student> studs = new ArrayList<>(studentRepository.getAll());
-        // wrap Students in a List of AppStudent
-        for (Student s : studs) {
-            appStudents.add(new AppStudent(s));
+    @Transactional
+    public boolean add(Student student) {
+        if (studentRepository.existsById(student.getId())) {
+            return false;
         }
-        return appStudents;
+        studentRepository.save(student);
+        rabbitTemplate.convertAndSend(AMQPConf.STUDENTS_TOPIC_EXCHANGE, AMQPConf.POST_STUDENTS_ROUTING_KEY, student);
+        return true;
     }
 
-    public AppStudent fetch(String id) throws Exception {
-        // wrap Student in AppStudent
-        return new AppStudent(studentRepository.fetch(id));
-    }
-
-    public void add(Student student) throws Exception {
-        studentRepository.create(student);
-        rabbitTemplate.convertAndSend(AMQPConf.STUDENTS_TOPIC_EXCHANGE, AMQPConf.POST_STUDENTS_ROUTING_KEY, new ObjectMapper().writeValueAsString(student));
-    }
-    
+    // the other methods are unchanged
 }
 {% endhighlight %}
-Launch the containers with docker-compose (remember to build the application and shutdown the RabbitMQ container created previously), then create a new student: you should see a new message in your RabbitMQ instance.
-![RabbitMQ examples7]({{ site.baseurl }}/images/rabbitmq_examples_7.png)
-![RabbitMQ examples8]({{ site.baseurl }}/images/rabbitmq_examples_8.png)
-![RabbitMQ examples6]({{ site.baseurl }}/images/rabbitmq_examples_6.png)
+`convertAndSend` converts the student into JSON and publishes it to our exchange, with our routing key. Note that we publish only when the student is actually created: if the id already exists, we return false (and the controller returns 409) without publishing anything.
+
+### Testing
+Build the application and launch the containers with Docker Compose (as in the JPA lesson, the tests of `./gradlew build` need the database running, or you can skip them with `-x test`):
+{% highlight bash %}
+docker compose up -d students_db ftp students_rabbitmq
+./gradlew build
+docker compose up -d --build
+{% endhighlight %}
+Then, create some students:
+{% highlight bash %}
+~/IdeaProjects/StudentsApp curl -i -X POST -H "Content-Type: application/json" -d '{"name": "Mario", "surname": "Rossi", "id": "859156"}' http://localhost:8080/students
+HTTP/1.1 201
+Location: http://localhost:8080/students/859156
+~/IdeaProjects/StudentsApp curl -i -X POST -H "Content-Type: application/json" -d '{"name": "Anna", "surname": "Bianchi", "id": "87543"}' http://localhost:8080/students
+HTTP/1.1 201
+Location: http://localhost:8080/students/87543
+{% endhighlight %}
+Open the web UI (<a target="_blank" rel="noopener noreferrer" href="http://localhost:15672">localhost:15672</a>): in the **Queues and Streams** tab, the `post-students` queue has 2 messages. Click on the queue and get a message:
+{% highlight bash %}
+Exchange          students-exchange
+Routing Key       post-students
+Properties        delivery_mode: 2
+                  headers: __TypeId__: com.example.studentsapp.models.Student
+                  content_encoding: UTF-8
+                  content_type: application/json
+Payload           {"name":"Mario","surname":"Rossi","id":"859156","links":[]}
+{% endhighlight %}
+The payload is our student in JSON (`links` is empty, because we add the links only in the controller, and `exported` is hidden by `@JsonIgnore`). `delivery_mode: 2` means that the message is persistent: since the queue is durable too, the message survives a restart of RabbitMQ. The `__TypeId__` header, added by the message converter, contains the Java class of the payload: a Spring consumer can use it to convert the JSON back into an object.
+
+### What if RabbitMQ is down?
+Try to stop RabbitMQ (`docker compose stop students_rabbitmq`) and create a new student: the API returns 500, and the student is **not** saved in the database. Why? `convertAndSend` throws an exception, and since `add` is `@Transactional`, the transaction is rolled back. Restart RabbitMQ (`docker compose start students_rabbitmq`), and the same request works.  
+This is good, because the database and the messages stay consistent. But the opposite can also happen: the message is sent, and then the commit to the database fails, so the other services receive a student that does not exist. Keeping a database and a message broker consistent is a classic problem of distributed systems (look for the *transactional outbox* pattern if you are curious).
 ## Exercises
-1. Write a consumer that processes queue **post-students**. You can use whatever language you want. Write a Docker image for this consumer application, and add it as a service to the Docker Compose. If you want to experiment with other languages rather than Java, you can use for example <a target="_blank" rel="noopener noreferrer" href="https://pika.readthedocs.io/en/stable/">pika</a> for Python, <a target="_blank" rel="noopener noreferrer" href="https://www.npmjs.com/package/amqplib">amqplib</a> for NodeJS, <a target="_blank" rel="noopener noreferrer" href="https://github.com/rabbitmq/amqp091-go">amqp091-go</a> for GoLang.
-<div>
-Previous: <a href="{{ site.baseurl }}/rabbitmq/quick-start">RabbitMQ - Quick Start</a> 
+1. Write a consumer that processes the queue **post-students** (for example, it prints the received students). You can use whatever language you want. Write a Docker image for this consumer application, and add it as a service to the Docker Compose. If you write it in Java with Spring, look at the `@RabbitListener` annotation. If you want to experiment with other languages, you can use, for example, <a target="_blank" rel="noopener noreferrer" href="https://pika.readthedocs.io/en/stable/">pika</a> for Python, <a target="_blank" rel="noopener noreferrer" href="https://www.npmjs.com/package/amqplib">amqplib</a> for NodeJS, or <a target="_blank" rel="noopener noreferrer" href="https://github.com/rabbitmq/amqp091-go">amqp091-go</a> for Go.
+1. Add a second queue, bound to the same exchange with the same routing key, and create some students. What happens? Which exchange type would you use if every service had its own queue and should receive all the messages?
+<div class="lesson-nav">
+    <div>
+    Previous: <a href="{{ site.baseurl }}/rabbitmq/quick-start">RabbitMQ - Quick Start</a>
+    </div>
 </div>
